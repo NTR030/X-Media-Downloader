@@ -37,6 +37,6 @@ python3 tools/build.py mac
 
 Use python on Windows and run the first two commands. Packaging requires macOS with Xcode Command Line Tools and an existing build/X-Media.exe. Local builds disable updates unless GITHUB_REPOSITORY is set to a trusted OWNER/REPO.
 
-The [workflow](.github/workflows/release.yml) runs mocked userscript regression tests, Windows native binding and retry tests, launches the actual EXE in test mode, renders the setup page with headless Edge and checks the script bytes. macOS packages that tested binary after its own smoke test. This does not automate browser authorization or test live X posts.
+The [workflow](.github/workflows/release.yml) runs mocked userscript regression tests, Windows native binding and retry tests, launches the actual EXE in test mode, renders the setup page with headless Edge and checks the script bytes. The macOS smoke test runs in parallel. Linux packages the exact tested binaries. This does not automate browser authorization or test live X posts.
 
-Push a matching version tag such as v3.1.2, or run the workflow on the default branch with publish checked. A normal push only tests and packages. See [LICENSE](LICENSE) for licensing and gifenc attribution.
+Raise @version in X-Media.user.js and push to main. A newer version is released only after all checks succeed. Manual runs and pull requests never publish. See [LICENSE](LICENSE) for licensing and gifenc attribution.

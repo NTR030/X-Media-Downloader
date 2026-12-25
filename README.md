@@ -39,6 +39,6 @@ Windows 可把 python3 换成 python，运行前两步。macOS 需安装 Xcode �
 
 - [脚本测试](tests/) 使用模拟数据覆盖队列、事件监听、尺寸选档和 GIF 编码。
 - [Windows 测试](installer/open_windows_test.go) 检查系统函数是否可用，模拟启动失败、超时、重试及取消。随后在 Windows 上运行真实 EXE 的测试模式并使用 Edge 无头浏览器打开安装页。
-- [发布工作流](.github/workflows/release.yml) 在 Windows 通过后将同一份 EXE 交给 macOS 打包，校验后发布。测试不会授权安装扩展，也不会访问真实 X 帖子。
+- [发布工作流](.github/workflows/release.yml) 在 Windows 与 macOS 并行测试，Linux 汇总通过测试的文件。只需调高 X-Media.user.js 内的 @version 并推送到 main，测试全部成功后自动发布。测试不会授权安装扩展，也不会访问真实 X 帖子。
 
 项目许可与内置 gifenc 的版权声明见 [LICENSE](LICENSE)。
