@@ -3,14 +3,13 @@ from pathlib import Path
 import os
 import re
 import subprocess
+from release import read_version
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 script = Path("X-Media.user.js").read_text(encoding="utf-8")
-version = re.search(r"(?m)^// @version\s+(\d+\.\d+\.\d+)$", script)[1]
-tag = os.environ.get("GITHUB_REF", "")
-if tag.startswith("refs/tags/") and tag != "refs/tags/v" + version:
-    raise SystemExit("Tag must match v" + version)
+version = read_version(script)
+script = re.sub(r"const label = '\[X-Media [0-9.]+\]';", f"const label = '[X-Media {version}]';", script)
 repo = os.environ.get("GITHUB_REPOSITORY", "")
 if repo:
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo):
