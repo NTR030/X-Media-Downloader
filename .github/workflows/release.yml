@@ -1,119 +1,137 @@
 name: X Media CI and Release
 on:
   push:
-    branches: ['**']
-    tags: ['v*']
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish a new release from the default branch after all tests pass
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
-jobs:
-  windows:
-    name: Windows x64 · EXE + Edge
-    runs-on: windows-2022
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.x'
-          cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Generate update URLs and run userscript tests
-        run: python tools/prepare.py
-      - name: Build and launch the Windows binary, verify HTTP endpoints and render with Edge
-        run: python tools/build.py win
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tested-windows
-          path: build/X-Media.exe
-          if-no-files-found: error
-          retention-days: 7
+# Coalesce stale pushes. Never cancel a running publisher halfway through an upload.
+concurrency:
+  group: xmedia-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
-  package:
-    name: macOS Universal · verify and package
-    needs: windows
-    runs-on: macos-15
-    timeout-minutes: 15
+jobs:
+  plan:
+    name: Validate script and release policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: python3 tools/test_release.py
+      - run: python3 tools/prepare.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py plan
+
+  native:
+    name: ${{ matrix.label }}
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - label: Windows x64 · EXE + Edge
+            runner: windows-2022
+            mode: win
+            asset: X-Media.exe
+          - label: macOS Universal · app smoke test
+            runner: macos-latest
+            mode: mac-native
+            asset: mac.zip
+    # On a re-run, try the other architecture's runner pool. Both create a Universal app.
+    runs-on: ${{ matrix.mode == 'mac-native' && github.run_attempt != '1' && 'macos-15-intel' || matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.25.x'
           cache: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+          package-manager-cache: false
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python tools/prepare.py
-      - uses: actions/download-artifact@v4
+      - name: Compile and test the actual installer
+        run: python tools/build.py ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v7
         with:
-          name: tested-windows
+          name: tested-${{ matrix.mode }}
+          path: build/${{ matrix.asset }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  package:
+    name: Assemble tested binaries and verify ZIP
+    needs: [plan, native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: python3 tools/prepare.py
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tested-*
+          merge-multiple: true
           path: build
-      - run: python tools/build.py mac
-      - uses: actions/upload-artifact@v4
+      - run: python3 tools/build.py package
+      - run: cd dist && sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
         with:
           name: release-files
           path: dist/
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
   publish:
-    name: Release tested files
-    needs: package
+    name: Publish a new version once
+    needs: [plan, native, package]
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      success() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.publish == 'true' && needs.native.result == 'success' &&
+      needs.package.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
-    concurrency:
-      group: x-media-release
-      cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
         with:
           name: release-files
           path: dist
-      - name: Verify digests and publish without overwriting an existing release
-        shell: bash
+      - run: cd dist && sha256sum -c SHA256SUMS.txt
+      - name: Recheck main, tag and latest version, then publish
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          cd dist
-          sha256sum -c SHA256SUMS.txt
-          version=$(awk '$2=="@version" {print $3; exit}' X-Media.user.js)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="v$version"
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            [[ "$GITHUB_REF_NAME" == "$tag" ]]
-          elif gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "Tag exists. Push a new version instead." >&2
-            exit 1
-          fi
-          gh release create "$tag" --target "$GITHUB_SHA" --title "X Media $tag" \
-            --notes "Tampermonkey: X-Media.user.js · macOS / Windows: ZIP · SHA256SUMS.txt" \
-            X-Media.user.js "X-Media-$version-Mac-Win-Source.zip" SHA256SUMS.txt
+        run: python3 tools/release.py publish
