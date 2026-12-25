@@ -12,10 +12,10 @@
 ## 重试与排队
 
 - 修改失败的代码后，保持尚未发布的版本号不变并再次推送。只有当前 main 的最新提交具备发布资格。若目标标签或 Release 已存在，流程不会覆盖，请先检查现有版本。
-- GitHub 的排队时间不计入作业超时。若 Mac 长时间未获得运行器，在 Actions 中取消等待中的整次运行，再在**同一次运行**选择 Re-run all jobs。重跑会改用 Intel 池，两类运行器都构建通用版。不要连续新建工作流。
+- GitHub 的排队时间不计入作业超时。独立的 Mac queue guard 在首次运行中检查排队状态。当 Windows 已通过、Mac 排队满 180 秒且未获分配时，它会尝试取消并重跑同一次运行一次，改用 Intel 池。两类运行器都构建通用版。若两个池均拥堵仍需等待。监控仅拥有 Actions 写入和仓库读取权限，不检出源码，也不能发布。若组织策略限制重试，可在原运行中使用 Re-run all jobs。
 - PR 和 Run workflow 手动运行均只测试及打包，不发布。标签推送不触发工作流。手动测试的 release-files 在运行记录中下载。
 - 仅发布作业拥有 contents: write。仓库策略必须允许该权限。Windows 程序未做发行者签名，Mac 为本地签名。云端测试不代替真实用户授权、浏览器默认关联或 X 实际登录测试。
 
 ## English
 
-Bump the single X-Media.user.js @version field (for example 3.1.2 to 3.1.3) and push to main. CI derives the tag, installer versions, update URLs and assets. Native Windows and macOS tests run concurrently. Linux packages their exact outputs. Publication requires all checks to succeed, the current main SHA, a newer release number and an unused tag. A failed unreleased version can be fixed and pushed again. PRs and manual dispatches only test and package. Tag pushes do not trigger CI. If the Mac runner stalls, cancel and re-run the same run to switch to Intel capacity.
+Bump the single X-Media.user.js @version field (for example 3.1.2 to 3.1.3) and push to main. CI derives the tag, installer versions, update URLs and assets. Native Windows and macOS tests run concurrently. Linux packages their exact outputs. Publication requires all checks to succeed, the current main SHA, a newer release number and an unused tag. A failed unreleased version can be fixed and pushed again. PRs and manual dispatches only test and package. Tag pushes do not trigger CI. A separate queue guard requests one retry on Intel if the initial Mac job has no runner after 180 seconds and Windows has succeeded. Both pools may still have queues. The guard does not check out source code or publish releases.
