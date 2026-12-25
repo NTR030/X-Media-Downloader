@@ -1,0 +1,79 @@
+name: Mac queue guard
+on:
+  workflow_run:
+    workflows: [X Media CI and Release]
+    branches: [main]
+    types: [requested]
+
+permissions: {}
+
+jobs:
+  queue:
+    name: Switch pools once if the Mac has not started
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.run_attempt == 1 &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # Do not check out code or consume artifacts in this privileged monitor.
+      - name: Check the original run and retry only an unstarted Mac job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          run="$api/actions/runs/$RUN_ID"
+          current() {
+            [[ "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" == "$SOURCE_SHA" ]]
+          }
+          state() {
+            gh api "$run" --jq '[.run_attempt,.status,.conclusion] | @tsv'
+          }
+          waiting() {
+            gh api "$run/attempts/1/jobs" | jq -r '
+              [.jobs[] | select(.name | startswith("macOS Universal"))][0] as $mac |
+              [.jobs[] | select(.name | startswith("Windows x64"))][0] as $win |
+              if any(.jobs[]; .conclusion != null and .conclusion != "success") then "stop"
+              elif $mac == null then "pending"
+              elif $mac.status != "queued" or $mac.runner_id > 0 then "stop"
+              elif $win.conclusion == "success" and (now - ($mac.created_at | fromdateiso8601)) >= 180 then "switch"
+              else "waiting" end'
+          }
+          for i in {1..26}; do
+            info=$(state)
+            [[ "$info" == 1$'\t'* && "$info" != *completed* ]] || exit 0
+            result=$(waiting)
+            echo "Mac pool check $i: $result"
+            case "$result" in
+              stop) exit 0 ;;
+              switch)
+                current || exit 0
+                [[ "$(waiting)" == switch ]] || exit 0
+                gh api -X POST "$run/cancel"
+                for tick in {1..20}; do
+                  sleep 4
+                  info=$(state)
+                  [[ "$info" == 1$'\t'* ]] || exit 0
+                  if [[ "$info" == $'1\tcompleted\tcancelled' ]]; then
+                    current || exit 0
+                    gh api "$run/attempts/1/jobs" | jq -e '
+                      all(.jobs[]; .conclusion == "success" or .conclusion == "cancelled" or .conclusion == "skipped")
+                    ' >/dev/null
+                    gh api -X POST "$run/rerun"
+                    echo "Requeued the same SHA once on the Intel pool."
+                    exit 0
+                  fi
+                done
+                echo "No cancellation confirmation. Refusing to start another run." >&2
+                exit 1 ;;
+            esac
+            sleep 15
+          done
