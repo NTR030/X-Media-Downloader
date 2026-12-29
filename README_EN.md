@@ -2,7 +2,9 @@
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Release guide](PUBLISH.md)
 
-Right-click a photo, video or GIF in an X post to queue a download. Shift + right-click opens the browser menu. Version 3.1.2 runs up to five jobs per media type in each tab, for a maximum of 15.
+Right-click a photo, video or GIF in an X post to queue a download. Shift + right-click opens the browser menu. The script runs up to five jobs per media type in each tab, for a maximum of 15.
+
+Files use the local publication date and author handle, e.g. `20261219_@ChatGPT.mp4`. The browser handles duplicates. Unidentified media use `X-Media` plus the extension.
 
 ## Install
 

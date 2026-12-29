@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 右键保存高清媒体
 // @namespace    local.x.gif
-// @version      3.1.2
+// @version      3.1.6
 // @description  右键下载图片、视频和 GIF（最高 2K），Shift + 右键保留原菜单
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -34,8 +34,67 @@
   function key(url) {
     return String(url).match(/\/(?:ext_tw_video|amplify_video|tweet_video)(?:_thumb)?\/([\w-]+)/)?.[1];
   }
+  // X may remove the <img> after a network failure. Use only exact tweet + photo
+  // references from the current page, never a nearby image or another tweet.
+  const photos=new Map();
+  function photoKey(ref){
+    const m=String(ref||'').match(/^\/(?:\w+|i\/web)\/status\/(\d+)\/photo\/(\d+)\/?$/);
+    return m&&m[1]+'/'+m[2];
+  }
+  function rememberPhoto(data){
+    if(data.type!=='photo'||!data.expanded_url)return;
+    const src=data.media_url_https;
+    const match=typeof src==='string'&&src.match(/^https:\/\/pbs\.twimg\.com\/media\/([\w-]+)(?:\.[a-z0-9]+)?(?:\?|$)/i);
+    if(!match)return;
+    try{
+      const url=new URL(data.expanded_url);
+      if(!/^(?:www\.)?(?:x|twitter)\.com$/.test(url.hostname))return;
+      const k=photoKey(url.pathname);if(!k)return;
+      photos.delete(k);photos.set(k,{kind:'photo',id:match[1],src});
+      if(photos.size>config.cacheSize)photos.delete(photos.keys().next().value);
+    }catch{}
+  }
+  function missingPhoto(e){
+    const a=e.target?.closest?.('a[href*="/photo/"]');
+    if(!a||!a.closest('article,[role="dialog"]')||a.closest('[data-testid="tweetText"]'))return;
+    if(a.origin!==location.origin)return;
+    return photos.get(photoKey(a.pathname));
+  }
+  // Index media provenance in memory. Never cache tweet bodies or credentials.
+  const owners=new Map();
+  function registerOwner(media,path) {
+    if(!media||!/^\/\w{1,15}\/status\/\d+$/.test(path||''))return;
+    const ids=[media.id_str,key(media.media_url_https),
+      media.media_url_https?.match?.(/\/media\/([\w-]+)/)?.[1]];
+    if(Array.isArray(media.video_info?.variants))
+      for(const v of media.video_info.variants)ids.push(key(v?.url));
+    for(const id of new Set(ids)){
+      if(!id)continue;
+      const options=owners.get(id)||new Set();
+      options.add(path);
+      if(options.size>12)options.delete(options.values().next().value);
+      owners.delete(id);owners.set(id,options);
+      if(owners.size>config.cacheSize)owners.delete(owners.keys().next().value);
+    }
+  }
+  function indexOwner(data) {
+    const legacy=data.legacy;
+    const list=legacy?.extended_entities?.media;
+    if(Array.isArray(list)){
+      const u=data.core?.user_results?.result;
+      const handle=u?.core?.screen_name||u?.legacy?.screen_name;
+      const id=data.rest_id||legacy.id_str;
+      if(handle&&id)for(const media of list)registerOwner(media,'/'+handle+'/status/'+id);
+    }
+    if(typeof data.expanded_url==='string'&&data.media_url_https){
+      const m=data.expanded_url.match(/^https:\/\/(?:www\.)?(?:twitter|x)\.com(\/\w+\/status\/\d+)\/(?:photo|video)\/\d+/);
+      if(m)registerOwner(data,m[1]);
+    }
+  }
   function indexMedia(data) {
     if (!data || typeof data !== 'object') return;
+    indexOwner(data);
+    rememberPhoto(data);
     const list = data.video_info?.variants || data.variants;
     if (Array.isArray(list)) {
       const urls = list.filter(x => mp4.test(x?.url)).map(x => ({
@@ -55,7 +114,7 @@
   // 只在当前页面内存中保留媒体地址和码率
   const api = /^https:\/\/(?:api\.|www\.)?x\.com\/(?:i\/api\/|graphql\/|2\/)/;
   // Firefox 用户脚本沙箱中，跨上下文的函数需要显式导出。
-  const label = '[X-Media 3.1.2]';
+  const label = '[X-Media 3.1.6]';
   function installHook(name, setup) {
     try {
       const page = unsafeWindow;
@@ -268,7 +327,14 @@
       j.running=true;
       run(j).catch(err=>{
         j.failed=!j.done;
-        if(!j.done) finish(j,'失败 · '+err.message,'#ffaaa5');
+        if(!j.done) {
+          finish(j,'失败 · '+err.message,'#ffaaa5');
+          if(j.item.kind==='photo')button(j.row,'重试图片',()=>{
+            j.row.remove();
+            const i=jobs.indexOf(j);if(i>=0)jobs.splice(i,1);
+            enqueue(j.item);
+          });
+        }
       }).finally(()=>{j.running=false;pump();});
     }
     refresh();
@@ -276,13 +342,53 @@
   function size(n) {
     return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.ceil(n/1024)+' KB';
   }
+  // Freeze the clicked post identity before X recycles its timeline nodes.
+  function postName(target,item) {
+    const post=target.closest('article');
+    const card=target.closest('[role="link"]:not(a)');
+    const quote=card&&card!==post&&post?.contains(card)&&card.querySelector('time[datetime]')?card:null;
+    const time=(quote||post)?.querySelector('time[datetime]');
+    const direct=target.closest('a[href*="/status/"]');
+    const stamp=time?.closest('a[href*="/status/"]');
+    const modal=target.closest('[role="dialog"]')&&!post;
+    const parse=path=>path?.match(/^\/([a-zA-Z0-9_]{1,15})\/status\/(\d{1,20})(?:\/|$)/);
+    const t=parse(stamp?.pathname);
+    let m=parse(direct?.pathname)||(modal&&parse(location.pathname))||t;
+    if(item){
+      const candidates=Array.from(owners.get(item.id)||[],parse).filter(Boolean);
+      const root=parse(post?.querySelector('time[datetime]')?.closest('a[href*="/status/"]')?.pathname);
+      const handle=quote?.textContent.match(/@([a-zA-Z0-9_]{1,15})\b/)?.[1]?.toLowerCase();
+      const own=candidates.find(x=>x[2]===root?.[2]);
+      const nested=candidates.filter(x=>x[2]!==root?.[2]&&(!handle||x[1].toLowerCase()===handle));
+      if(!m||m[1]==='i'||(quote&&m[2]===root?.[2])){
+        const specific=candidates.find(x=>x[2]===m?.[2]&&!quote);
+        m=specific||(quote&&nested.length===1?nested[0]:null)
+          ||(candidates.length===1&&!quote?candidates[0]:null);
+      }else if(!own&&m[2]===root?.[2]&&candidates.length===1&&post?.querySelector('[role="link"]:not(a) time')){
+        // The outer timestamp is not proof that an embedded quote belongs to it.
+        const other=candidates[0];
+        const cardTimes=post.querySelectorAll('[role="link"]:not(a) time');
+        if([...cardTimes].some(x=>x.closest('[role="link"]')?.textContent.toLowerCase().includes('@'+other[1].toLowerCase())))m=other;
+      }
+    }
+    if(!m||m[1]==='i')return;
+    const id=m[2];
+    let d=new Date(t?.[2]===id?time?.dateTime:'');
+    if(!Number.isFinite(d.getTime())&&id.length>=15)
+      d=new Date(Number(BigInt(id)>>22n)+1288834974657);
+    if(!Number.isFinite(d.getTime())||d.getFullYear()<2006||d.getTime()>Date.now()+86400000)return;
+    const two=n=>String(n).padStart(2,'0');
+    return d.getFullYear()+two(d.getMonth()+1)+two(d.getDate())+'_@'+m[1];
+  }
   window.addEventListener('contextmenu',e=>{
     if(e.shiftKey||e.button!==2||!e.isTrusted||e.target===host) return;
-    const item=mediaAt(e);
+    const item=mediaAt(e)||missingPhoto(e);
     if(!item) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    enqueue(item);
+    let name;
+    try { name=postName(e.target,item); } catch {}
+    enqueue({...item,postName:name});
   },true);
 
   async function run(job) {
@@ -295,7 +401,7 @@
       check();
       const a = document.createElement('a');
       const url = a.href = URL.createObjectURL(result);
-      a.download = 'X-' + item.id + '.' + ext;
+      a.download = (item.postName || 'X-Media') + '.' + ext;
       document.body.append(a);
       a.click();
       a.remove();
@@ -427,8 +533,19 @@
     url.pathname='/media/'+item.id;
     url.search=new URLSearchParams({format,name:'orig'});
     let blob;
-    try { blob=await fetchBlob(ctxJob,url.href); }
-    catch { blob=await fetchBlob(ctxJob,item.src); }
+    const original=url.href;
+    const fallback=new URL(item.src);
+    fallback.hash='';
+    const attempts=[...new Set([original,fallback.href])];
+    for(const target of attempts){
+      check();
+      try{
+        const data=await fetchBlob(ctxJob,target);
+        if(data.type.startsWith('text/'))continue;
+        blob=data;break;
+      }catch{check();}
+    }
+    if(!blob)throw Error('无法从 pbs.twimg.com 读取图片，请检查图片链接或网络后重试');
     check();
     // 油猴或源站可能未提供正确的媒体类型，先读取文件头以保护动画帧。
     if (/^GIF8[79]a$/.test(await blob.slice(0,6).text())) {
@@ -474,7 +591,7 @@
       signal.addEventListener('abort',stop,{once:true});
       const fail=()=>close(Error('读取媒体失败，请重试'));
       try {
-        req=GM_xmlhttpRequest({method:'GET',url,responseType:'blob',timeout:300000,anonymous:true,
+        req=GM_xmlhttpRequest({method:'GET',url,responseType:'blob',timeout:url.startsWith('https://pbs.twimg.com/')?15000:300000,anonymous:true,
           onprogress:r=>{
             if(ended) return;
             const n=r.loaded||0, total=r.total>0?r.total:0;

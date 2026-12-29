@@ -1,5 +1,9 @@
 # 更新日志 · Changelog
 
+## 3.1.6
+- 图片、视频和 GIF 按发布日期与作者命名，例如 `20261219_@ChatGPT.mp4`。区分引用卡片、原生转帖和回复，重名交由浏览器处理。图片加载失败时可利用已记录的图片链接重试。
+- Name photos, videos and GIFs by local post date and author. Resolve quoted media, reposts and replies, let the browser handle duplicates, and retry failed photos using known media URLs.
+
 ## 3.1.2
 - 图片、视频、GIF 分别允许 5 个任务同时运行，每个标签页合计最多 15 个。同类任务完成或取消后自动补位。
 - Independent queues for photos, videos and GIFs, with five concurrent jobs per type per tab. Completion and cancellation free a slot in the same queue.
